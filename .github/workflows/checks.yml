@@ -20,7 +20,9 @@ on:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # ubuntu-latest с 01.12.2026 — это 26.04, а в actions/python-versions
+    # для 26.04 нет 3.14.4; держим 24.04, пока на сервере именно 3.14.4.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     steps:
