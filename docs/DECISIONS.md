@@ -1742,3 +1742,35 @@ WEB-пути (`websocket-lanes`), а release notes у обеих версий п
 Правило на будущее: обновления telemt и MTProxyL на боевом сервере
 фиксировать датированной секцией в этом файле — версия, копия, проверки,
 найденные нюансы и путь отката.
+
+## MTProxyL 1.8.8 и WEB-профиль smlab на HostUp, 01.12.2026
+
+**1.7.17 → 1.8.8 поставлена на боевой HostUp 01.12.2026.** Первый переход
+со старой ветки сделан не старым `mtproxyl update`, а новым установщиком:
+`install.sh` тега `v1.8.8` с `--version 1.8.8 -- --help`. Установщик взял
+архив релиза, сверил SHA-256 и распаковал с проверкой `SHA256SUMS`; код
+прежней версии сохранён в `/var/backups/vsm/mtproxyl-1.7.17-20261201-170622`,
+в `/opt/mtproxyl/releases` лежат `mtproxyl-1.7.17-local.tar.gz` и
+`mtproxyl-1.8.8.tar.gz`, `previous` = `1.7.17`; откат —
+`mtproxyl update --rollback`.
+
+Перед обновлением в `/etc/telemt/telemt.toml` добавлен WEB-профиль `smlab`
+с тем же `secret_mode = "plain"`, что у `adkrw`; после обновления ссылка
+`smlab` не изменилась. SHA-256 конфига —
+`38e2699737d47cdcd982f6da78d7a7cea3378b1ac56056a714ba21909599ca6e`.
+`telemt` обновление не перезапускало: 3.5.17, старт 18:01:30, `NRestarts=0`.
+
+Проверки после обновления: `mtproxyl version` = 1.8.8, режим `reanimator`;
+`mtproxyl web status` — `adkrw` и `smlab` (`plain`); `mtproxyl health` — три
+активных пользователя, порты 8444/9091/9090 в порядке; доступность 20/20
+(100%, green); API `/v1/health` = 200; публичный `https://adk.egevad.se/` =
+200; nginx, x-ui, telemt, telemt-panel, 3xui-telemt-bot и оба таймера active;
+`checks/drift.sh --dry-run` расхождений не нашёл. Zapret2 не установлен,
+Selfmask выключен, `mtdd`/VLESS не включались; обновление лишь заменило код
+и прогнало no-op хуки PQ/Zapret2.
+
+Со следующей версии обычный `mtproxyl update` уже пользуется архивом и
+снимком; после отката на 1.7.17 команды выбора версии/отката снова
+недоступны. В журнале telemt один и тот же peer повторяет
+`Telegram handshake timeout`; такие записи были и до обновления, к 1.8.8 они
+не относятся.
