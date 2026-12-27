@@ -1875,3 +1875,92 @@ telemt это не задело. Для чтения состояния в 1.8.2
 момент проверки службы active, покрытие DC 100% (43 из 43). Влияние на скорость
 холодного старта Telegram пока не проверено пользователем — наблюдение после
 обновления продолжается.
+
+## MTProxyL 1.9.6 и возврат на MTProxyL-Panel 1.5.3 на HostUp, 27.12.2026
+
+**27.12.2026 на боевом HostUp поставлен MTProxyL 1.9.6**, а установленная
+ранее `telemt_panel` заменена на **MTProxyL-Panel 1.5.3** — по решению
+владельца от 27.12.2026. Это сознательный возврат к панели автора MTProxyL
+после решения от 23.09.2026; прежняя запись остаётся историей, но для HostUp
+больше не действует.
+
+### Обновление MTProxyL
+
+- `mtproxyl update --version 1.9.6 --yes --no-restart`: архив проверен, файлы
+  заменены. Копия прежнего кода —
+  `/opt/mtproxyl/releases/mtproxyl-1.8.28-local.tar.gz`; откат —
+  `mtproxyl update --rollback`.
+- `telemt` не затронут: 3.5.17, `MainPID=1077308`, старт 25.12.2026 06:05:58 CET,
+  `NRestarts` не изменился. `/etc/telemt/telemt.toml` —
+  sha256 `38e2699737d47cdcd982f6da78d7a7cea3378b1ac56056a714ba21909599ca6e`
+  — не изменился. nginx при обновлении MTProxyL тоже не перезапускался.
+- Обновлятор MTProxyL сам обновил/перезапустил `mtproxyl-zapret2` в 10:29:35 CET;
+  служба active. После обновления: `mtproxyl health` — target, API и метрики в
+  порядке, 3 активных пользователя; `nft status --json` — Zapret2 `applied=true`,
+  `service_active=true`, профиль `v3` (классический nft-лимитер off).
+  `mtproxyl dc` — 43/43 (100% покрытие DC); доступность 100% (20/20 зондов).
+- `mtproxyl health` по-прежнему ошибочно пишет «Zapret2: не установлен» при
+  работающей службе — известная косметическая ошибка, не признак поломки.
+
+### Замена панели
+
+- Установщик MTProxyL-Panel 1.5.3 взят с пина тега
+  `mtproxyl-panel-v1.5.3` (sha256
+  `91c163e0d69baece400a68d7e478ec9f26167174027fba7a8135cec1eba61c92`).
+  Мастер пройден интерактивно: API `http://127.0.0.1:9091`, без заголовка
+  авторизации; бинарник `telemt` — `/usr/bin/telemt`; служба `telemt`; порт
+  панели `9445`; вариант доступа — только `127.0.0.1`.
+- Бинарник `/usr/local/bin/mtproxyl-panel` (`mtproxyl-panel version` → 1.5.3);
+  служба `mtproxyl-panel` active и enabled; слушает только `127.0.0.1:9445`.
+  Конфиг `/etc/mtproxyl-panel/config.toml` (владелец `mtproxyl-panel`,
+  режим 0600) получил штатный верхнеуровневый `base_path` со случайным
+  секретным префиксом — его значение в этот журнал не записывается.
+  Установщик также создал права sudoers
+  `/etc/sudoers.d/mtproxyl-panel` и `/etc/sudoers.d/mtproxyl-panel-mtproxyl`.
+- Панель сама знает свой `base_path` (отдаёт корректные `<base href>` и
+  `window.__BASE_PATH__`), поэтому nginx-блок больше не срезает префикс и не
+  переписывает HTML через `sub_filter`. В `/etc/nginx/sites-available/adk.egevad.se`
+  старый блок `telemt_panel` заменён блоком с маркерами
+  `# >>> VSM mtproxyl_panel proxy` / `# <<< VSM mtproxyl_panel proxy`:
+  `location ^~ /<префикс>/` → `proxy_pass http://127.0.0.1:9445;` (без URI,
+  поэтому префикс уходит в бэкенд целиком), `proxy_intercept_errors off`,
+  `proxy_redirect` возвращает префикс в root-relative `Location`, проброшены
+  `Upgrade`/`Connection` и увеличены таймауты. `location = /<префикс>` отдаёт
+  301 на путь со слэшем. `nginx -t` проходит.
+- Учётные данные новой панели: логин `admin`, случайный пароль — только в
+  `/root/.mtproxyl-panel-admin.json` (root, 0600) на сервере; там же `url_base`,
+  `base_path`, порт и sha256 установщика. В VSM и в документацию пароль не
+  записывался: VSM MTProxyL-Panel не ставит и её учётные данные не ведёт.
+- Проверено через публичный HTTPS (nginx → панель): корень панели — 200 с
+  правильными base href/`__BASE_PATH__`; путь без слэша — 301 на адрес со
+  слэшем; старый префикс — 404. Вход POST `.../api/auth/login` — 200,
+  `/api/auth/me` — 200, `/api/mtproxyl/status?include=mode`, `/dc`, `/stats`,
+  `/users` — 200 с данными от MTProxyL/telemt. Защищённый `/api/telemt/...`
+  без входа отдаёт 401 через nginx (маскировка ошибок не подменяет ответ).
+- Старая `telemt_panel` остановлена и отключена из автозагрузки; её
+  `/etc/telemt-panel`, `/var/lib/telemt-panel`, `/etc/telemt-panel-privileged`,
+  `/usr/local/bin/telemt-panel`, `/usr/local/libexec/telemt-panel-privileged`,
+  unit и `/etc/sudoers.d/telemt-panel` перенесены целиком в
+  `/var/backups/vsm/panel-migration-20261227-102913/old-telemt-panel/`
+  (системный пользователь `telemt-panel` оставлен). Порт 9444 больше не
+  слушается. Старый nginx-блок — в
+  `/var/backups/vsm/panel-migration-20261227-102913/nginx-site.before-mtproxyl-panel.conf`,
+  конфиг панели до `base_path` — `config.toml.pre-basepath`, согласованная
+  копия старой БД — `telemt-panel-panel.db` в той же папке.
+
+### Что это значит для VSM
+
+- VSM (`panel_installed_name`) снова видит на сервере **MTProxyL-Panel**; записи
+  реестра про `telemt_panel` (включая «Блоки VSM в nginx на месте») теперь
+  показывают «компонент не установлен». Это ожидаемо: с 23.09.2026 VSM
+  сознательно не сторожит nginx-блок MTProxyL-Panel. **Удалять или менять этот
+  блок вручную, а после обновлений 3x-ui-pro проверять его отдельно** — пункт
+  «Восстановить nginx» его не восстановит.
+- Новая панель добавила свои правила sudoers, поэтому базовая линия VSM
+  принята командой `bash checks/drift.sh --accept sudoers_grants` (было
+  `2a671b12a986`, стало `064bc26e7d89`). После этого `checks/drift.sh --dry-run`
+  — **расхождений нет**.
+- Ограничения: GeoIP-база не установлена, поэтому панель пишет предупреждение
+  и не показывает страну/провайдера клиентов; панель слушает HTTP только на
+  петле, TLS терминирует nginx. Полный вход реальным клиентом Telegram после
+  обновления не проверялся.
