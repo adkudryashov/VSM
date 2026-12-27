@@ -262,3 +262,25 @@ def test_pinned_release_key_is_same_in_installer_and_updater():
     assert m1 and m2, "не найден закреплённый ключ подписи"
     assert m1.group(1) == m2.group(1)
     assert m1.group(1).startswith("ssh-ed25519 AAAA")
+
+
+def test_helper_scripts_are_executable_in_git():
+    """Установщик делает chmod +x; git не должен после этого считать дерево грязным."""
+    expected = (
+        ".githooks/pre-commit",
+        "tools/leak-guard.py",
+        "tools/make-release.sh",
+        "tools/vsm-ops.sh",
+        "tools/vsm-selfupdate.sh",
+    )
+    if not (ROOT / ".git").exists():
+        pytest.skip("исходники без git-метаданных")
+    lines = run(["git", "ls-files", "-s", "--", *expected], cwd=ROOT).stdout.splitlines()
+    modes = {}
+    for line in lines:
+        if "\t" not in line:
+            continue
+        meta, path = line.split("\t", 1)
+        modes[path] = meta.split()[0]
+    missing = [path for path in expected if modes.get(path) != "100755"]
+    assert not missing, "скрипты не отмечены исполняемыми в git: %s" % ", ".join(missing)
