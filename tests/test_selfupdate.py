@@ -1,6 +1,8 @@
 """Проверяемые релизы VSM: подпись, SHA256, обновление, откат и грязное дерево."""
 
+import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -141,6 +143,14 @@ def test_check_and_apply_signed_release(release_env):
     assert r2.returncode == 0
     assert "уже на релизе" in r2.stdout
     assert run(["git", "rev-parse", "HEAD"], cwd=target).stdout.strip() == commit
+
+
+def test_release_manifest_timestamp_is_single_commit_date(release_env):
+    e = release_env
+    doc = json.loads((e["feed1"] / "release.json").read_text(encoding="utf-8"))
+    assert re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}", doc["released_at"]
+    ), doc["released_at"]
 
 
 def test_tampered_manifest_is_rejected(release_env):

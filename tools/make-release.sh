@@ -71,7 +71,9 @@ git bundle verify "$OUT/$BUNDLE" >/dev/null 2>&1 || die "git bundle не про�
 git show "$TAG:install.sh" > "$OUT/$INSTALLER"
 chmod 755 "$OUT/$INSTALLER"
 
-RELEASED_AT="$(git show -s --format=%cI "$TAG")"
+# Для аннотированного тега `git show $TAG` печатает сам объект тега (с
+# сообщением и подписью), а не коммит. Манифесту нужна дата коммита.
+RELEASED_AT="$(git show -s --format=%cI "${TAG}^{commit}")"
 python3 - "$OUT" "$TAG" "$VERSION" "$tag_commit" "$RELEASED_AT" "$ARCHIVE" "$BUNDLE" "$INSTALLER" <<'PY'
 import hashlib
 import json
