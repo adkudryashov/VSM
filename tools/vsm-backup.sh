@@ -41,6 +41,8 @@ set -uo pipefail
 VSM_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 BACKUP_DIR="${VSM_BACKUP_DIR:-/var/backups/vsm/config}"
 KEEP="${VSM_BACKUP_KEEP:-14}"
+# shellcheck source=../lib/oplock.sh
+. "$VSM_ROOT/lib/oplock.sh"
 
 # Пути внутри архива хранятся относительными: так восстановление не зависит от
 # того, где лежит VSM, и распаковка не может перезаписать что-то мимо цели.
@@ -285,7 +287,7 @@ restore_backup() {
     # всегда. Ровно на этом уже обожглись в tools/heartbeat-check.sh.
     local answer
     read -r -p "Введите БОЛЬШИМИ буквами ДА для продолжения: " answer
-    [ "$answer" = "ДА" ] || { say "Отменено."; exit 0; }
+    [ "$answer" = "ДА" ] || { say "Отменено."; OP_CANCELLED=1; return 0; }
 
     # Источник уводим в снимок ДО всего остального.
     #
@@ -348,8 +350,24 @@ restore_backup() {
 # ----------------------------------------------------------------------
 case "${1:-}" in
     --list)    list_backups ;;
-    --restore) [ -n "${2:-}" ] || die "Укажите файл: --restore <путь>"; restore_backup "$2" ;;
+    --restore)
+        [ -n "${2:-}" ] || die "Укажите файл: --restore <путь>"
+        vsm_oplock_begin "restore-backup" "$(basename "$2")" || die "Замок операций занят — восстановление отменено."
+        vsm_oplock_install_trap
+        OP_CANCELLED=0
+        restore_backup "$2"
+        if [ "${OP_CANCELLED:-0}" -eq 1 ]; then
+            vsm_oplock_end failed "отменено пользователем"
+        else
+            vsm_oplock_end success
+        fi
+        ;;
     -h|--help) sed -n '3,40p' "$(readlink -f "${BASH_SOURCE[0]}")" ;;
-    "")        create_backup ;;
+    "")
+        vsm_oplock_begin "backup" "конфигурация" || die "Замок операций занят — копия не создана."
+        vsm_oplock_install_trap
+        create_backup
+        vsm_oplock_end success
+        ;;
     *)         die "Неизвестный аргумент: $1. Смотрите --help." ;;
 esac

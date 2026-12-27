@@ -62,6 +62,10 @@ die()  { echo -e "${R}✗  $*${N}" >&2; exit 1; }
 # Строки не режем — обрезка уже раз оставила кусок секрета под порогом маски.
 mask() { sed -E 's/[0-9a-fA-F]{16,}/<скрыт>/g; s/(secret=)[^&[:space:]]+/\1<скрыт>/g'; }
 
+VSM_ROOT="${VSM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# shellcheck source=../lib/oplock.sh
+source "$VSM_ROOT/lib/oplock.sh"
+
 ACTION="update"; WANT=""; YES=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -257,14 +261,20 @@ if [[ "$ACTION" == "rollback" ]]; then
     pver="$(version_of "$prev")"
     say "Сейчас ${B}$CUR${N}, копия — ${B}$pver${N} (${prev##*/})."
     confirm "Вернуть $pver? Введите ОТКАТ: " "ОТКАТ" || { say "Отменено."; exit 0; }
+    VSM_OPLOCK_EXIT_NOTE="откат telemt прерван до подтверждения результата"
+    vsm_oplock_begin "telemt-rollback" "telemt $CUR → $pver" \
+        || die "Другая операция VSM уже выполняется — откат telemt отменён."
+    trap '_vsm_oplock_on_exit' EXIT
     cp -a "$BIN" "$BACKUP_DIR/telemt-$CUR.before-rollback"
     install_bin "$prev"
     if restart_verified "$pver"; then
         # Повторный откат вернёт то, от чего откатились, — то есть отменит этот.
         echo "$BACKUP_DIR/telemt-$CUR.before-rollback" > "$BACKUP_DIR/previous"
+        vsm_oplock_end success "telemt $CUR → $pver"
         ok "Возвращён $pver, движок отвечает."
         exit 0
     fi
+    vsm_oplock_end failed "после отката telemt не поднялся"
     die "После отката движок не поднялся. Смотрите: journalctl -u telemt -n 50"
 fi
 
@@ -311,6 +321,11 @@ say "Открытые соединения клиентов оборвутся, 
 [[ $downgrade -eq 1 ]] && warn "Это откат на более старую версию."
 confirm "Введите ОБНОВИТЬ для продолжения: " "ОБНОВИТЬ" || { say "Отменено. Ничего не менял."; exit 0; }
 
+VSM_OPLOCK_EXIT_NOTE="обновление telemt прервано до подтверждения результата"
+vsm_oplock_begin "telemt-update" "telemt $CUR → $TARGET" \
+    || die "Другая операция VSM уже выполняется — обновление telemt отменено."
+trap '_vsm_oplock_on_exit; if [ -n "${TRIAL_DIR:-}" ]; then rm -rf "$TRIAL_DIR"; fi' EXIT
+
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 cp -a "$BIN" "$BACKUP_DIR/telemt-$CUR"
 cp -a "$CONF" "$BACKUP_DIR/telemt.toml-$CUR-$(date +%Y%m%d-%H%M%S)"
@@ -318,6 +333,7 @@ install_bin "$TRIAL_DIR/telemt"
 
 if restart_verified "$TARGET"; then
     echo "$BACKUP_DIR/telemt-$CUR" > "$BACKUP_DIR/previous"
+    vsm_oplock_end success "telemt $CUR → $TARGET"
     ok "telemt $TARGET работает: служба активна, API отвечает."
     say "Прежняя версия сохранена: $BACKUP_DIR/telemt-$CUR (вернуть — «Откатить обновление telemt»)."
     exit 0
@@ -327,6 +343,8 @@ warn "После замены движок не поднялся. Возвращ
 journalctl -u telemt -n 30 --no-pager 2>/dev/null | grep -iE 'error|invalid|must|fail|panic' | head -10 | mask || true
 install_bin "$BACKUP_DIR/telemt-$CUR"
 if restart_verified "$CUR"; then
+    vsm_oplock_end rolled_back "откат на telemt $CUR после ошибки обновления"
     die "Обновление не удалось, возвращена $CUR — прокси работает как раньше."
 fi
+vsm_oplock_end failed "обновление telemt не удалось, прежняя версия $CUR не поднялась"
 die "Обновление не удалось, и прежняя $CUR тоже не поднялась. Смотрите: journalctl -u telemt -n 50"

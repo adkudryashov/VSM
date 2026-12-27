@@ -75,7 +75,8 @@ _xp_restart_wait() {
     return 1
 }
 
-xray_pin_apply() {
+# Внутренняя часть без замка: её вызывает публичная обёртка ниже.
+_xray_pin_apply_locked() {
     local want="${1:-$XRAY_PIN_VERSION}" arch zarch xarch bin cur tmp zip sum expect backup
     want="${want#v}"
     [ -n "$want" ] && [ "$want" != "latest" ] || return 0
@@ -131,4 +132,30 @@ xray_pin_apply() {
     _xp_restart_wait "$cur" "$xarch" || true
     _xp_fail "Xray $want не поднялся — возвращено $cur (копия: $backup)"
     return 1
+}
+
+# Публичная точка входа. Замок берём до скачивания и смены бинарника: иначе
+# параллельный запуск (меню и восстановление, например) мог бы дважды
+# перезапускать x-ui и перезаписывать .vsm-new. Внутри уже идущей операции
+# (VSM_OPLOCK_DEPTH>0) замок реентерабелен и ничего не удерживает повторно.
+xray_pin_apply() {
+    local want="${1:-$XRAY_PIN_VERSION}" rc=0
+    want="${want#v}"
+    [ -n "$want" ] && [ "$want" != "latest" ] || return 0
+    if ! declare -F vsm_oplock_begin >/dev/null 2>&1; then
+        # shellcheck source=oplock.sh
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oplock.sh"
+    fi
+    vsm_oplock_begin "xray-pin" "Xray $want" || return 1
+    if _xray_pin_apply_locked "$want"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+        vsm_oplock_end success
+    else
+        vsm_oplock_end failed "Xray $want не применён"
+    fi
+    return "$rc"
 }

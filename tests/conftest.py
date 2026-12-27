@@ -31,6 +31,20 @@ def _digest_ledger_in_tmp(tmp_path, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _oplock_in_tmp(tmp_path, monkeypatch):
+    """
+    Замок и журнал операций — во временный каталог теста.
+
+    Тесты гоняются в том числе от root на стенде. Без этой подмены они бы
+    брали боевой /run/lock/vsm/op.lock и могли бы застопорить настоящий
+    бэкап или самообновление VSM.
+    """
+    monkeypatch.setenv("VSM_OPLOCK_LOCK", str(tmp_path / "oplock" / "op.lock"))
+    monkeypatch.setenv("VSM_OPLOCK_DIR", str(tmp_path / "oplock" / "ops"))
+    yield
+
+
 @pytest.fixture
 def verdict_file(tmp_path):
     """

@@ -28,6 +28,10 @@
 # ======================================================================
 set -uo pipefail
 
+VSM_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=../lib/oplock.sh
+. "$VSM_ROOT/lib/oplock.sh"
+
 XUI_DB="${XUI_DB:-/etc/x-ui/x-ui.db}"
 NGINX_DIR="${NGINX_DIR:-/etc/nginx}"
 WWW_DIR="${WWW_DIR:-/var/www}"
@@ -145,6 +149,13 @@ if [ "$YES" -ne 1 ]; then
     [ "$answer" = "ВЕРНУТЬ" ] || { say "Отменено."; exit 0; }
 fi
 
+# Замок берём только после подтверждения и до первой записи в живое: пробный
+# прогон и отмена ничего не меняют и журнал не трогают.
+if ! vsm_oplock_begin "xui-restore" "$(basename "$ARCHIVE")"; then
+    die "Другая операция VSM уже выполняется — восстановление отменено."
+fi
+trap 'cleanup; _vsm_oplock_on_exit' EXIT
+
 # --- сохранить текущее ---------------------------------------------------
 SAVED="$SAVE_DIR/before-restore-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$SAVED/www" || die "Не создать $SAVED"
@@ -189,6 +200,7 @@ rollback() {
     warn "$1 — возвращаю как было."
     put_state "$SAVED"
     start_all
+    VSM_OPLOCK_EXIT_NOTE="откат выполнен, но копия не возвращена: $1"
     die "Копия не возвращена. Прежнее состояние восстановлено из $SAVED"
 }
 
@@ -248,3 +260,4 @@ say "${GREEN}✓ 3x-ui возвращена из копии: входящих $g
 say "  Прежнее состояние (свежая установка): $SAVED"
 say "  Если на сервере стоит стек telemt — пункт «Восстановить nginx» в его меню"
 say "  сверит маскировку с тем, что пришло из копии."
+vsm_oplock_end success
