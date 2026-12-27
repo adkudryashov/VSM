@@ -26,7 +26,9 @@
 TELEMT_PANEL_UNIT="${TELEMT_PANEL_UNIT:-/etc/systemd/system/telemt-panel.service}"
 # Пути переопределяются только ради тестов на временном каталоге.
 TELEMT_PANEL_BIN="${TELEMT_PANEL_BIN:-/usr/local/bin/telemt-panel}"
-MTPL_PANEL_UNIT=/etc/systemd/system/mtproxyl-panel.service
+MTPL_PANEL_UNIT="${MTPL_PANEL_UNIT:-/etc/systemd/system/mtproxyl-panel.service}"
+# Установщик MTProxyL-Panel 1.5.3+ кладёт сюда url_base, логин и пароль (0600).
+MTPL_PANEL_ADMIN_FILE="${MTPL_PANEL_ADMIN_FILE:-/root/.mtproxyl-panel-admin.json}"
 
 # Права root, выданные панелям их установщиками. Снимаются вместе с панелью:
 # учётная запись остаётся в системе и после удаления, а права при ней — это
@@ -176,6 +178,61 @@ panel_installed_name() {
     else
         printf 'Веб-панель'
     fi
+}
+
+# ----------------------------------------------------------------------
+# Учётные данные MTProxyL-Panel (1.5.3+)
+#
+# Установщик 1.5.3 сохраняет готовый адрес, логин и пароль в
+# /root/.mtproxyl-panel-admin.json (права 600). Раньше VSM знал о панели только
+# по её unit-файлу и отправлял читать чужой config.toml; теперь источник —
+# этот файл, но читаем по одному полю: печатать JSON целиком нельзя, в нём
+# пароль. Ошибки разбора молчат: экран сам покажет подсказку.
+# ----------------------------------------------------------------------
+mtpl_panel_cred() {
+    local key="$1" file="${MTPL_PANEL_ADMIN_FILE:-/root/.mtproxyl-panel-admin.json}"
+    case "$key" in
+        url_base|username|password) ;;
+        *) return 1 ;;
+    esac
+    [ -r "$file" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$file" "$key" 2>/dev/null <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        value = json.load(f).get(sys.argv[2])
+except Exception:
+    raise SystemExit(1)
+if not isinstance(value, str) or not value:
+    raise SystemExit(1)
+sys.stdout.write(value)
+PY
+}
+
+# Общий вывод для экранов «Доступы и домены» и «Учётные данные стека».
+# Пароль скрыт, пока reveal не равен 1; при отсутствии данных возвращает 1,
+# чтобы вызывающий экран оставил прежнюю подсказку.
+mtpl_panel_show_credentials() {
+    local reveal="${1:-0}" width="${2:-17}" m_url m_user m_pass
+    m_url=$(mtpl_panel_cred url_base) || return 1
+    m_user=$(mtpl_panel_cred username) || return 1
+    m_pass=$(mtpl_panel_cred password) || return 1
+    if [ -z "$m_url" ] || [ -z "$m_user" ] || [ -z "$m_pass" ]; then
+        return 1
+    fi
+    ui_kv '🌐  Адрес' "$(_addr_clean "$m_url")" "$width"
+    printf "   %b%s%b%b%s%b\n" "$C_NAME" "$(ui_pad '👤  Логин' "$width")" "$NC" \
+        "$C_SECRET" "$(_secret_clean "$m_user")" "$NC"
+    if [ "$reveal" -eq 1 ]; then
+        printf "   %b%s%b%b%s%b\n" "$C_NAME" "$(ui_pad '🔑  Пароль' "$width")" "$NC" \
+            "$C_SECRET" "$(_secret_clean "$m_pass")" "$NC"
+    else
+        ui_kv '🔑  Пароль' 'скрыт, показать — P' "$width"
+    fi
+    return 0
 }
 
 # ----------------------------------------------------------------------

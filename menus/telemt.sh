@@ -412,8 +412,8 @@ function _panel_do_rotate_prefix {
             # Путь MTProxyL-Panel VSM больше не выдаёт и не меняет: ключ
             # base_path в её конфиге недокументирован, а поддерживать вслепую
             # то, от чего отказались, значит обещать больше, чем делаем.
-            echo -e "${YELLOW}Стоит MTProxyL-Panel — VSM её больше не настраивает.${NC}"
-            echo -e "${BLUE}   Перейти на telemt_panel: пункт «Веб-панель».${NC}"
+            echo -e "${YELLOW}Стоит MTProxyL-Panel — путь VSM не меняет.${NC}"
+            echo -e "${BLUE}   Адрес и вход — «Доступы и домены» главного меню.${NC}"
         else
             echo -e "${BLUE}Панели нет — менять нечего.${NC}"
         fi
@@ -445,7 +445,7 @@ function _panel_do_rotate_prefix {
 }
 
 function run_panel_menu {
-    local choice url left
+    local choice url left mtpl_url
     while true; do
         load_stack_conf
         clear 2>/dev/null
@@ -464,11 +464,16 @@ function run_panel_menu {
                     echo -e "   ${C_NAME}$(ui_pad "🌐  Адрес" 18)${NC}${C_WARN}пути нет — пункт «Восстановить nginx»${NC}"
                 fi
             else
-                # MTProxyL-Panel VSM больше не ведёт: ни адреса, ни пути он для
-                # неё не знает. Молчать нельзя — она работает и слушает, — но и
-                # обещать управление ею мы больше не вправе.
-                ui_kv "⚠  Поддержка" "VSM её больше не настраивает" 18
-                ui_kv "➡  Что делать" "поставить telemt_panel — пункт 1, она заменит" 18
+                # MTProxyL-Panel VSM не ставит и не настраивает, но адрес и
+                # данные входа из файла установщика 1.5.3+ показать может.
+                # Адрес — здесь, логин и пароль — в «Доступы и домены».
+                mtpl_url=$(mtpl_panel_cred url_base) || mtpl_url=""
+                if [ -n "$mtpl_url" ]; then
+                    ui_kv "🌐  Адрес" "$(_addr_clean "$mtpl_url")" 18
+                else
+                    ui_kv "🌐  Адрес" "в /etc/mtproxyl-panel/config.toml" 18
+                fi
+                ui_kv "🔑  Вход" "«Доступы и домены» главного меню" 18
             fi
         elif panel_telemt_leftovers || panel_mtproxyl_leftovers; then
             # Файлы без юнита. Молчать нельзя: они занимают те же пути, и
@@ -928,22 +933,26 @@ function show_credentials {
             esac
         done < "$STACK_CREDS"
 
-        # Стоит MTProxyL-Panel — говорим, где её данные, но не читаем их сами.
-        #
-        # Прежде мы лезли в её конфиг и печатали адрес с логином. Теперь VSM её
-        # не ведёт, и подставлять значения из чужого файла, формат которого
-        # больше никто не сверяет, значит однажды напечатать неправду с очень
-        # уверенным видом. Пароля там и раньше не было: панель хранит хэш.
+        # Стоит MTProxyL-Panel — показываем данные входа из файла, который
+        # сохраняет установщик 1.5.3+ (url_base, логин, пароль; права 600).
+        # Здесь пароль печатается сразу: это и есть экран «Учётные данные»,
+        # в отличие от главного меню, где он скрыт до нажатия P. Если файла
+        # нет (старая версия панели), остаётся прежняя подсказка.
         #
         # Подписи выравниваем по той же колонке 20, что и строки из файла:
         # там отступ записан прямо в тексте, здесь его ставит ui_pad. Иначе
         # блок панели висит ступенькой посреди ровного экрана.
         if panel_mtproxyl_installed; then
             echo ""
-            printf '   %b%s%b%s\n' "$C_NAME" "$(ui_pad 'MTProxyL-Panel:' 20)" "$NC" \
-                "VSM её не настраивает — адрес в /etc/mtproxyl-panel/config.toml"
-            printf '   %b%s%b%s\n' "$C_NAME" "$(ui_pad 'Пароль:' 20)" "$NC" \
-                "не хранится, панель держит хэш; сменить: mtproxyl panel password"
+            if mtpl_panel_show_credentials 1 20; then
+                printf '   %b%s%b%s\n' "$C_NAME" "$(ui_pad '📄  Панель' 20)" "$NC" \
+                    "$MTPL_PANEL_ADMIN_FILE (права 600)"
+            else
+                printf '   %b%s%b%s\n' "$C_NAME" "$(ui_pad 'MTProxyL-Panel:' 20)" "$NC" \
+                    "VSM её не настраивает — адрес в /etc/mtproxyl-panel/config.toml"
+                printf '   %b%s%b%s\n' "$C_NAME" "$(ui_pad 'Пароль:' 20)" "$NC" \
+                    "не хранится, панель держит хэш; сменить: mtproxyl panel password"
+            fi
         fi
 
         echo ""
@@ -1544,12 +1553,11 @@ function run_telemt_menu {
         fi
         echo -e "   ${C_NAME}$(ui_pad '🎭  Маскировка' 20)${NC}$(mask_status_line)"
         echo -e "   ${C_NAME}$(ui_pad '🔒  MTProxyL' 20)${NC}$(mtproxyl_status_line)"
-        # Стоит MTProxyL-Panel — говорим об этом один раз и по делу. Адреса у
-        # неё VSM больше не знает (ключ base_path читался её собственной
-        # библиотекой, которая ушла), а выдумывать нечего: панель работает,
-        # просто ведёт её теперь не VSM.
+        # Стоит MTProxyL-Panel — говорим об этом один раз и по делу: сама
+        # панель не наша, но данные входа из файла установщика VSM показывает
+        # в «Доступы и домены».
         if panel_mtproxyl_installed; then
-            ui_kv '🖥  Веб-панель' 'MTProxyL-Panel — VSM её не настраивает' 20
+            ui_kv '🖥  Веб-панель' 'MTProxyL-Panel — вход в «Доступы и домены»' 20
         fi
         # Ни одной панели — состояние законное, но оставлять человека гадать
         # не надо.

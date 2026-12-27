@@ -242,17 +242,18 @@ function show_access_info {
                 fi
             fi
         elif panel_mtproxyl_installed; then
-            # MTProxyL-Panel VSM больше не ведёт (23.09.2026): её адрес и логин
-            # мы читали её же библиотекой, которой больше нет. Подставлять
-            # значения из чужого конфига, формат которого никто не сверяет, —
-            # значит однажды напечатать неправду с уверенным видом. Говорим,
-            # где смотреть, и как перейти.
-            ui_kv '⚠  Панель' 'MTProxyL-Panel — VSM её не настраивает' 17
-            ui_kv '🌐  Адрес' 'в /etc/mtproxyl-panel/config.toml' 17
-            if [ -f /root/.mtpl-panel-pass ]; then
-                ui_kv '🔑  Пароль' 'открытый в /root/.mtpl-panel-pass' 17
+            # VSM панель не ставит и не настраивает, но установщик 1.5.3+
+            # сохраняет готовые данные входа в /root/.mtproxyl-panel-admin.json.
+            # Читаем их оттуда, а при старом формате честно оставляем подсказку:
+            # собирать адрес из config.toml на глаз больше не нужно.
+            if ! mtpl_panel_show_credentials "$reveal"; then
+                ui_kv '⚠  Панель' 'данные входа не найдены' 17
+                ui_kv '🌐  Адрес' 'в /etc/mtproxyl-panel/config.toml' 17
+                if [ -f /root/.mtpl-panel-pass ]; then
+                    ui_kv '🔑  Пароль' 'открытый в /root/.mtpl-panel-pass' 17
+                fi
+                ui_kv '➡  Обновить' 'MTProxyL-Panel или «Стек telemt» → «Веб-панель»' 17
             fi
-            ui_kv '➡  Перейти' '«Стек telemt» → «Веб-панель» → поставить telemt_panel' 17
         else
             echo -e "   ${C_NAME}$(ui_pad '🌐  Адрес' 17)${NC}${C_WARN}панель не установлена${NC}"
             ui_kv '➡  Как поставить' '«Стек telemt» → «Веб-панель»' 17
