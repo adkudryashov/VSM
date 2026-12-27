@@ -112,6 +112,24 @@ def test_закреплённая_версия_сверяется_со_свое�
     assert ".dgst" not in log
 
 
+def test_по_умолчанию_закреплён_26_12_22(tmp_path):
+    rc, out, err, log, core = run(tmp_path, 'printf "%s" "$XRAY_PIN_VERSION"')
+    assert rc == 0, err
+    assert out == "26.12.22"
+
+
+def test_новая_закреплённая_версия_сверяется_со_своей_записью(tmp_path):
+    # 26.12.22 есть в таблице: подменённый архив должен отклониться без
+    # обращения к .dgst.
+    z = архив("26.12.22")
+    rc, _, err, log, core = run(tmp_path, "xray_pin_apply 26.12.22", zip_bytes=z,
+                                dgst=hashlib.sha256(z).hexdigest())
+    assert rc != 0
+    assert "сумма" in err
+    assert версия(core) == "26.10.21"
+    assert ".dgst" not in log
+
+
 def test_чужая_сумма_ядро_не_трогает(tmp_path):
     rc, _, err, log, core = run(tmp_path, "xray_pin_apply 9.9.9", zip_bytes=архив("9.9.9"),
                                 dgst="0" * 64)

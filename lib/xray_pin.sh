@@ -5,6 +5,10 @@
 # 1.19.31 не проходил: 503 три раза из трёх, остальные пять подключений шли
 # (HostUp, 28.10.2026). С 26.7.28 — 6/6 дважды подряд. Причину по выпускам
 # Xray установить не удалось, поэтому закрепляем проверенное ядро, а не чиним.
+# 27.12.2026 закрепление поднято до 26.12.22: в нём исправлен DoS XHTTP
+# (XTLS/Xray-core#7578, PR #7579), а на HostUp им проверены REALITY+Vision,
+# XHTTP, WS и Trojan официальным клиентом Xray 26.12.22. Связка с mihomo
+# 1.19.31 на 26.12.22 отдельно не проверялась — при 503 откат на 26.7.28.
 #
 # Порядок: скачать архив XTLS → сверить SHA-256 (для закреплённой версии — со
 # своей записью ниже, для любой другой — с файлом .dgst того же выпуска) →
@@ -15,15 +19,18 @@
 # `x-ui update` и смена версии Xray в панели вернут ядро панели — после них
 # повторить: меню не нужно, хватит `xray_pin_apply` или переустановки стека.
 
-XRAY_PIN_VERSION="${XRAY_PIN_VERSION-26.7.28}"
+XRAY_PIN_VERSION="${XRAY_PIN_VERSION-26.12.22}"
 XRAY_PIN_BIN_DIR="${XRAY_PIN_BIN_DIR:-/usr/local/x-ui/bin}"
 XRAY_PIN_BACKUP_DIR="${XRAY_PIN_BACKUP_DIR:-/var/backups/vsm/xray}"
 XRAY_PIN_URL="${XRAY_PIN_URL:-https://github.com/XTLS/Xray-core/releases/download}"
 XRAY_PIN_WAIT="${XRAY_PIN_WAIT:-30}"
 
-# SHA-256 архивов закреплённой версии, сверено 28.10.2026 по .dgst выпуска и
-# по полю digest в API GitHub.
+# SHA-256 архивов закреплённой версии и прежнего закрепления 26.7.28 (для
+# отката). 26.7.28 сверено 28.10.2026 по .dgst выпуска и digest в API GitHub;
+# 26.12.22 — 27.12.2026 по .dgst v26.12.22, архив 64 совпал с фактическим.
 declare -gA XRAY_PIN_SHA256=(
+    [26.12.22/64]=70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e
+    [26.12.22/arm64-v8a]=8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6
     [26.7.28/64]=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40
     [26.7.28/arm64-v8a]=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501
 )
