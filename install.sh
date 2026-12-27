@@ -44,16 +44,22 @@ APT_WAIT=(-o DPkg::Lock::Timeout=300)
 echo -e "${YELLOW}    (если идут автообновления, apt подождёт их до 5 минут)${NC}"
 apt-get "${APT_WAIT[@]}" update -qq 2>/dev/null || \
     echo -e "${YELLOW}    (списки пакетов обновились с ошибками, продолжаю)${NC}"
-DEBIAN_FRONTEND=noninteractive apt-get "${APT_WAIT[@]}" install -y curl git bc jq ufw qrencode || true
+DEBIAN_FRONTEND=noninteractive apt-get "${APT_WAIT[@]}" install -y \
+    curl git bc jq ufw qrencode openssh-client python3 gzip tar || true
 
 MISSING=""
-for c in curl git bc jq ufw qrencode; do
+for c in curl git bc jq ufw qrencode ssh-keygen python3 sha256sum gzip tar; do
     command -v "$c" >/dev/null 2>&1 || MISSING="$MISSING $c"
 done
 if [ -n "$MISSING" ]; then
     echo -e "${RED}❌ Не установлены:$MISSING${NC}" >&2
     echo -e "${YELLOW}   Частая причина — битый сторонний репозиторий в"
     echo -e "   /etc/apt/sources.list.d/. Установите пакеты вручную и повторите.${NC}" >&2
+    exit 1
+fi
+if ! ssh-keygen -Y verify 2>&1 | grep -qi 'namespace'; then
+    echo -e "${RED}❌ ssh-keygen не поддерживает проверку подписей (нужен OpenSSH 8+).${NC}" >&2
+    echo -e "${YELLOW}   Обновите пакет openssh-client и повторите установку.${NC}" >&2
     exit 1
 fi
 echo -e "${GREEN}✓ Зависимости на месте${NC}"
@@ -132,16 +138,166 @@ migrate_from_old_name() {
 }
 migrate_from_old_name
 
-# 3. Клонирование или обновление репозитория
-if [ -d "$TARGET_DIR/.git" ]; then
-    echo -e "${YELLOW}>>> Репозиторий уже существует. Обновляем...${NC}"
-    cd "$TARGET_DIR" || exit
-    git fetch origin main
-    git reset --hard origin/main
+# 3. Установка/обновление из ПРОВЕРЕННОГО релиза.
+#
+# Раньше здесь были `git fetch origin main` и `git reset --hard origin/main`
+# (или git clone). Ветка на GitHub — не подписанный артефакт: случайный/ошибочный
+# коммит или подмена содержимого доставки попадали на сервер без проверки.
+# Теперь берём подписанный release.json + git-bundle из GitHub Releases,
+# сверяем подпись зашитым публичным ключом и SHA256 bundle. Для чистой
+# существующей установки это обновление, для новой — инициализация репозитория
+# из проверенного bundle.
+VSM_ALLOWED_SIGNER='vsm-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPF3K1CrDjt4okSXAYBuFX6m79YVeLVCS7DYoTvcc096'
+VSM_RELEASE_REPO="${VSM_SELFUPDATE_REPO:-adkudryashov/VSM}"
+VSM_RELEASE_TAG="${VSM_RELEASE_TAG:-}"
+if [ -n "${VSM_RELEASE_URL:-}" ]; then
+    REL_BASE="${VSM_RELEASE_URL%/}"
+elif [ -n "$VSM_RELEASE_TAG" ]; then
+    [[ "$VSM_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || {
+        echo -e "${RED}❌ VSM_RELEASE_TAG должен выглядеть как vX.Y.Z${NC}" >&2; exit 1; }
+    REL_BASE="https://github.com/${VSM_RELEASE_REPO}/releases/download/${VSM_RELEASE_TAG}"
 else
-    echo -e "${YELLOW}>>> Клонирование репозитория...${NC}"
+    REL_BASE="https://github.com/${VSM_RELEASE_REPO}/releases/latest/download"
+fi
+
+REL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/vsm-install.XXXXXX")" || {
+    echo -e "${RED}❌ Не создать временный каталог для релиза${NC}" >&2; exit 1; }
+trap 'rm -rf "$REL_TMP"' EXIT
+
+release_download() { # URL DEST
+    case "$1" in
+        file://*) cp -- "${1#file://}" "$2" ;;
+        https://*) curl -fsSL --proto '=https' --proto-redir '=https' \
+                       --retry 3 --max-time 180 "$1" -o "$2" ;;
+        *) return 1 ;;
+    esac
+}
+
+echo -e "${YELLOW}>>> Получаю подписанный релиз VSM...${NC}"
+release_download "$REL_BASE/release.json" "$REL_TMP/release.json" || {
+    echo -e "${RED}❌ Не скачать манифест релиза: $REL_BASE/release.json${NC}" >&2; exit 1; }
+release_download "$REL_BASE/release.json.sig" "$REL_TMP/release.json.sig" || {
+    echo -e "${RED}❌ Не скачать подпись релиза: $REL_BASE/release.json.sig${NC}" >&2; exit 1; }
+printf '%s\n' "$VSM_ALLOWED_SIGNER" > "$REL_TMP/allowed_signers"
+if ! ssh-keygen -Y verify -f "$REL_TMP/allowed_signers" -I vsm-release -n vsm-release \
+        -s "$REL_TMP/release.json.sig" < "$REL_TMP/release.json" >/dev/null 2>&1; then
+    echo -e "${RED}❌ Подпись release.json не подтверждена доверенным ключом VSM — установка остановлена.${NC}" >&2
+    exit 1
+fi
+
+REL_PARSED="$(python3 - "$REL_TMP/release.json" <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except Exception as e:
+    sys.exit("release.json не читается: %s" % e)
+if d.get("schema") != 1 or d.get("name") != "vsm":
+    sys.exit("release.json: неизвестная схема манифеста")
+tag = d.get("tag")
+ver = d.get("version")
+commit = d.get("commit")
+if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?", tag):
+    sys.exit("release.json: недопустимый tag")
+if not isinstance(ver, str) or ver != tag[1:]:
+    sys.exit("release.json: version не совпадает с tag")
+if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    sys.exit("release.json: недопустимый commit")
+names = {}
+for key in ("archive", "bundle", "installer"):
+    v = d.get(key)
+    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", v) or v in (".", ".."):
+        sys.exit("release.json: недопустимое поле %s" % key)
+    names[key] = v
+shas = d.get("sha256")
+if not isinstance(shas, dict):
+    sys.exit("release.json: нет sha256")
+for key in ("archive", "bundle", "installer"):
+    v = shas.get(names[key])
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v):
+        sys.exit("release.json: нет корректного sha256 для %s" % names[key])
+print("\t".join([ver, tag, commit, names["archive"], names["bundle"], names["installer"],
+                 shas[names["archive"]], shas[names["bundle"]], shas[names["installer"]]]))
+PY
+)" || { echo -e "${RED}❌ Манифест релиза некорректен.${NC}" >&2; exit 1; }
+IFS=$'\t' read -r REL_VERSION REL_TAG REL_COMMIT REL_ARCHIVE REL_BUNDLE REL_INSTALLER REL_SHA_A REL_SHA_B REL_SHA_I <<< "$REL_PARSED"
+if [ -n "$VSM_RELEASE_TAG" ] && [ "$REL_TAG" != "$VSM_RELEASE_TAG" ]; then
+    echo -e "${RED}❌ Получен релиз $REL_TAG, а запрошен $VSM_RELEASE_TAG.${NC}" >&2
+    exit 1
+fi
+
+release_download "$REL_BASE/$REL_BUNDLE" "$REL_TMP/$REL_BUNDLE" || {
+    echo -e "${RED}❌ Не скачать git-bundle релиза: $REL_BASE/$REL_BUNDLE${NC}" >&2; exit 1; }
+REL_GOT="$(sha256sum "$REL_TMP/$REL_BUNDLE" 2>/dev/null | awk '{print $1}')"
+if [ "$REL_GOT" != "$REL_SHA_B" ]; then
+    echo -e "${RED}❌ SHA256 git-bundle не совпал с подписанным манифестом — установка остановлена.${NC}" >&2
+    exit 1
+fi
+echo -e "${GREEN}✓ Релиз ${REL_TAG}: подпись и SHA256 проверены${NC}"
+
+if [ -d "$TARGET_DIR/.git" ]; then
+    echo -e "${YELLOW}>>> Репозиторий уже существует. Обновляем до ${REL_TAG}...${NC}"
+    REL_OLD_HEAD="$(git -C "$TARGET_DIR" rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$(git -C "$TARGET_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
+        echo -e "${RED}❌ В $TARGET_DIR есть незакоммиченные или неотслеживаемые файлы.${NC}" >&2
+        echo -e "${YELLOW}   Обновление не будет стирать ваши правки. Закоммитьте/уберите их или используйте проверенное самообновление VSM.${NC}" >&2
+        exit 1
+    fi
+    if [ "$REL_COMMIT" != "$REL_OLD_HEAD" ]; then
+        git -C "$TARGET_DIR" fetch -q "$REL_TMP/$REL_BUNDLE" \
+            "+refs/tags/$REL_TAG:refs/vsm/install-release" >/dev/null 2>&1 || {
+            echo -e "${RED}❌ Не удалось загрузить объекты релиза из проверенного bundle.${NC}" >&2; exit 1; }
+        REL_GOT="$(git -C "$TARGET_DIR" rev-parse "refs/vsm/install-release^{commit}" 2>/dev/null || true)"
+        if [ "$REL_GOT" != "$REL_COMMIT" ]; then
+            echo -e "${RED}❌ Коммит релиза в bundle ($REL_GOT) не совпал с манифестом ($REL_COMMIT).${NC}" >&2
+            exit 1
+        fi
+        git -C "$TARGET_DIR" reset --hard "$REL_COMMIT" >/dev/null 2>&1 || {
+            echo -e "${RED}❌ git reset --hard не выполнен.${NC}" >&2; exit 1; }
+    fi
+else
+    echo -e "${YELLOW}>>> Новая установка из проверенного релиза ${REL_TAG}...${NC}"
+    REL_OLD_HEAD=""
+    if [ -e "$TARGET_DIR" ] && [ -n "$(ls -A "$TARGET_DIR" 2>/dev/null || true)" ]; then
+        echo -e "${RED}❌ $TARGET_DIR уже существует и не является git-репозиторием VSM.${NC}" >&2
+        echo -e "${YELLOW}   Не удаляю его автоматически: перенесите файлы вручную или укажите другой VSM_TARGET_DIR.${NC}" >&2
+        exit 1
+    fi
     rm -rf "$TARGET_DIR"
-    git clone https://github.com/adkudryashov/VSM.git "$TARGET_DIR"
+    mkdir -p "$(dirname "$TARGET_DIR")"
+    git init -q "$TARGET_DIR" || { echo -e "${RED}❌ Не создать git-репозиторий в $TARGET_DIR${NC}" >&2; exit 1; }
+    git -C "$TARGET_DIR" fetch -q "$REL_TMP/$REL_BUNDLE" "+refs/tags/$REL_TAG:refs/tags/$REL_TAG" >/dev/null 2>&1 || {
+        echo -e "${RED}❌ Не удалось загрузить объекты релиза из проверенного bundle.${NC}" >&2; exit 1; }
+    REL_GOT="$(git -C "$TARGET_DIR" rev-parse "refs/tags/$REL_TAG^{commit}" 2>/dev/null || true)"
+    if [ "$REL_GOT" != "$REL_COMMIT" ]; then
+        echo -e "${RED}❌ Коммит релиза в bundle ($REL_GOT) не совпал с манифестом ($REL_COMMIT).${NC}" >&2
+        exit 1
+    fi
+    git -C "$TARGET_DIR" checkout -q -B main "$REL_COMMIT" || {
+        echo -e "${RED}❌ Не удалось развернуть рабочее дерево из bundle.${NC}" >&2; exit 1; }
+    git -C "$TARGET_DIR" remote add origin "https://github.com/${VSM_RELEASE_REPO}.git" 2>/dev/null || true
+fi
+
+if [ "$(git -C "$TARGET_DIR" rev-parse HEAD 2>/dev/null || true)" != "$REL_COMMIT" ]; then
+    echo -e "${RED}❌ HEAD установки не совпал с проверенным коммитом релиза.${NC}" >&2
+    exit 1
+fi
+
+# Запоминаем, какой именно релиз установлен. Формат тот же, что пишет
+# lib/selfupdate.sh при самообновлении.
+export VSM_ROOT="$TARGET_DIR"
+export VSM_RELEASE_STATE="$NEW_CONF/release.json"
+export VSM_RELEASE_ALLOWED_SIGNERS="$VSM_ALLOWED_SIGNER"
+# shellcheck source=/dev/null
+. "$TARGET_DIR/lib/selfupdate.sh"
+mkdir -p "$NEW_CONF" 2>/dev/null
+chmod 700 "$NEW_CONF" 2>/dev/null || true
+if ! _vsm_su_write_state "$REL_TAG" "$REL_VERSION" "$REL_COMMIT" "$REL_OLD_HEAD"; then
+    echo -e "${RED}❌ Не удалось записать состояние релиза в $NEW_CONF/release.json${NC}" >&2
+    exit 1
 fi
 
 # 4. Права на исполнение — по каталогам, а не маской по корню.
@@ -155,6 +311,9 @@ chmod +x "$TARGET_DIR/vsm" 2>/dev/null
 for d in menus stacks tools checks; do
     [ -d "$TARGET_DIR/$d" ] || continue
     chmod +x "$TARGET_DIR/$d"/*.sh 2>/dev/null
+done
+for f in .githooks/pre-commit tools/leak-guard.py; do
+    [ -f "$TARGET_DIR/$f" ] && chmod +x "$TARGET_DIR/$f" 2>/dev/null || true
 done
 # lib/ намеренно НЕ трогаем: эти файлы сорсятся, а не запускаются. Бит
 # исполнения на них — приглашение запустить библиотеку напрямую.

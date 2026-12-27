@@ -234,34 +234,45 @@ function installed_units {
 function run_update {
     clear 2>/dev/null
     echo -e "${CYAN}======================================================${NC}"
-    echo -e "${CYAN}          🔄  ОБНОВЛЕНИЕ КОДА БОТОВ  🔄              ${NC}"
+    echo -e "${CYAN}       🔄  ПРОВЕРЯЕМОЕ ОБНОВЛЕНИЕ VSM И БОТОВ  🔄       ${NC}"
     echo -e "${CYAN}======================================================${NC}"
 
     cd "$VSM_ROOT" || { echo -e "${RED}❌ Нет $VSM_ROOT${NC}"; read -p "Enter..."; return; }
     [ -d .git ] || { echo -e "${RED}❌ $VSM_ROOT не git-репозиторий.${NC}"; read -p "Enter..."; return; }
-
-    local dirty
-    dirty=$(git status --porcelain -- bots/ 2>/dev/null)
-    if [ -n "$dirty" ]; then
-        echo -e "${RED}❗  В bots/ есть несохранённые изменения:${NC}"
-        echo "$dirty" | sed 's/^/    /'
-        echo -e "${YELLOW}Обновление их СОТРЁТ.${NC}"
-        read -p "$(echo -e "${RED}Введите СТЕРЕТЬ, чтобы продолжить: ${NC}")" c
-        [ "$c" != "СТЕРЕТЬ" ] && { echo -e "${BLUE}Отменено.${NC}"; sleep 1; return; }
+    if ! declare -F vsm_selfupdate_apply >/dev/null 2>&1; then
+        [ -f "$VSM_ROOT/lib/selfupdate.sh" ] && source "$VSM_ROOT/lib/selfupdate.sh"
+    fi
+    if ! declare -F vsm_selfupdate_apply >/dev/null 2>&1; then
+        echo -e "${RED}❌ Не найден модуль проверяемого обновления lib/selfupdate.sh.${NC}"
+        read -p "Enter..."; return
     fi
 
-    echo -e "${YELLOW}>>> Забираю изменения с GitHub...${NC}"
-    git fetch origin main &>/dev/null || { echo -e "${RED}❌ Нет связи с GitHub.${NC}"; read -p "Enter..."; return; }
+    local dirty update_dirty=""
+    dirty=$(git status --porcelain --untracked-files=normal 2>/dev/null)
+    if [ -n "$dirty" ]; then
+        echo -e "${RED}❗  В репозитории VSM есть несохранённые изменения:${NC}"
+        echo "$dirty" | sed 's/^/    /'
+        echo -e "${YELLOW}Они уйдут в резервную копию и не попадут в новую версию.${NC}"
+        read -p "$(echo -e "${RED}Продолжить проверяемое обновление с сохранением изменений в бэкап? [y/N]: ${NC}")" c
+        case "$c" in
+            y|Y|д|Д|да|Да) update_dirty="--allow-dirty" ;;
+            *) echo -e "${BLUE}Отменено.${NC}"; sleep 1; return ;;
+        esac
+    fi
 
+    echo -e "${YELLOW}>>> Проверяю подписанный релиз VSM (release.json, SHA256 bundle)...${NC}"
     local before after
     before=$(git rev-parse HEAD)
-    git reset --hard origin/main >/dev/null || { echo -e "${RED}❌ Не удалось обновить.${NC}"; read -p "Enter..."; return; }
+    if ! vsm_selfupdate_apply $update_dirty; then
+        echo -e "${RED}❌ Обновление не применено. Подробности выше; при ошибке после сброса выполнен откат.${NC}"
+        read -p "Enter..."; return
+    fi
     after=$(git rev-parse HEAD)
 
     if [ "$before" == "$after" ]; then
-        echo -e "${GREEN}✓ Уже последняя версия.${NC}"
+        echo -e "${GREEN}✓ Уже установлен последний проверенный релиз.${NC}"
     else
-        echo -e "${GREEN}✓ Обновлено:${NC}"; git log --oneline "$before..$after" | sed 's/^/    /'
+        echo -e "${GREEN}✓ Проверенный релиз установлен:${NC}"; git log --oneline "$before..$after" | sed 's/^/    /'
     fi
 
     if [ -x "$BOTS_DIR/venv/bin/pip" ]; then

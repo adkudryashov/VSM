@@ -23,6 +23,14 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh" || {
 # обновления просто выходил из меню, и починить изнутри было уже нельзя.
 VSM_DIR="$VSM_ROOT"
 
+# Проверяемые релизы (подпись release.json, SHA256, откат). Библиотека лежит
+# рядом; в старых установках, поднятых до этого изменения, её ещё нет — тогда
+# проверка обновлений просто молчит до первого обновления через install.sh.
+if [ -f "$VSM_ROOT/lib/selfupdate.sh" ]; then
+    # shellcheck source=lib/selfupdate.sh
+    source "$VSM_ROOT/lib/selfupdate.sh"
+fi
+
 # Хаб и агент beszel — для экрана «Доступы и домены». Не обязателен: на
 # установке, обновлённой не до конца, раздела просто не будет.
 if [ -f "$VSM_ROOT/lib/beszel_agent.sh" ]; then
@@ -68,58 +76,46 @@ if [ ! -f "$VSM_LAYOUT_MARK" ]; then
 fi
 
 function check_for_updates {
-    # Переходим в физическую папку репозитория, чтобы Git видел .git
-    cd "$VSM_DIR" || return
-    
-    # Проверяем наличие .git
-    [ ! -d .git ] && return
-
-    # Запрашиваем инфо с GitHub.
-    #
-    # С ТАЙМАУТОМ, и это не украшение. Меню открывается из ~/.bashrc при КАЖДОМ
-    # входе по SSH: зависший fetch (GitHub недоступен, сеть режется, DNS молчит)
-    # держал бы логин минутами — ровно та беда, ради которой у curl в шапке
-    # стоят --max-time. Неудача здесь не ошибка: уведомления просто не будет,
-    # а следующая сессия попробует снова.
-    local fetch_rc=0
+    # Уведомление о доступном ПОДПИСАННОМ релизе. Никакого git fetch origin:
+    # ветка на GitHub — не доверенный источник, и проверка обновлений не
+    # должна ничего забирать из неё. Вся сетевая работа — в отдельном процессе
+    # с жёстким общим таймаутом 25 секунд: меню открывается из ~/.bashrc при
+    # каждом входе по SSH и не должно зависать, если GitHub недоступен.
+    [ -d "$VSM_DIR/.git" ] || return 0
+    declare -F vsm_selfupdate_check >/dev/null 2>&1 || return 0
+    local out rc=0 tag ver
     if command -v timeout >/dev/null 2>&1; then
-        timeout 20 git fetch --quiet origin main >/dev/null 2>&1 || fetch_rc=$?
+        out="$(timeout 25 bash -c '
+            . "$1/lib/selfupdate.sh"
+            vsm_selfupdate_check >/dev/null 2>&1
+            rc=$?
+            if [ "$rc" -eq 0 ]; then printf "%s\t%s\n" "$VSM_SU_TAG" "$VSM_SU_VERSION"; fi
+            exit "$rc"
+        ' _ "$VSM_DIR" 2>/dev/null)" || rc=$?
     else
-        git fetch --quiet origin main >/dev/null 2>&1 || fetch_rc=$?
+        out="$(bash -c '
+            . "$1/lib/selfupdate.sh"
+            vsm_selfupdate_check >/dev/null 2>&1
+            rc=$?
+            if [ "$rc" -eq 0 ]; then printf "%s\t%s\n" "$VSM_SU_TAG" "$VSM_SU_VERSION"; fi
+            exit "$rc"
+        ' _ "$VSM_DIR" 2>/dev/null)" || rc=$?
     fi
-    [ "$fetch_rc" -eq 0 ] || return 0
-    
-    # Считаем именно отставание, а не любое расхождение: при сравнении
-    # хешей уведомление всплывало и когда локальные коммиты просто не
-    # отправлены — со списком из нуля пунктов.
-    local total
-    total=$(git rev-list --count HEAD..origin/main 2>/dev/null || echo 0)
+    [ "$rc" -eq 0 ] || return 0
+    IFS=$'\t' read -r tag ver <<< "$out"
+    [ -n "$tag" ] || return 0
 
-    if [ "$total" -gt 0 ]; then
-        echo -e "${YELLOW}======================================================"
-        echo -e "📢  ${GREEN}ДОСТУПНО ОБНОВЛЕНИЕ${NC} ${CYAN}(коммитов: $total)${NC}"
-        echo -e "${YELLOW}------------------------------------------------------"
-        # Только заголовки и не больше пяти. Раньше выводилось «%s%n %b» —
-        # вместе с телом коммита. На пяти коммитах это 149 строк, экран
-        # улетал вверх, а при автозапуске меню пользоваться сервером было
-        # нельзя, пока не пролистаешь всё.
-        # Обрезка через sed, а не cut -c: cut считает байты, и кириллица
-        # рвалась посреди символа, оставляя в выводе «конв<?>».
-        git log HEAD..origin/main --max-count=5 --pretty=format:'%s' 2>/dev/null \
-            | sed -e 's/\(.\{58\}\).*/\1…/' -e 's/^/  • /'
-        echo ""
-        if [ "$total" -gt 5 ]; then
-            echo -e "  ${CYAN}… и ещё $((total - 5)); полный список — git log в каталоге VSM${NC}"
-        fi
-        echo -e "${YELLOW}------------------------------------------------------"
-        echo -e "Нажмите ${GREEN}[7]${NC} в меню для автообновления."
-        echo -e "======================================================${NC}"
-        # Пауза, чтобы уведомление не стёрлось командой clear. С таймаутом:
-        # при автозапуске на каждом входе по SSH бессрочное ожидание
-        # блокировало бы работу с сервером.
-        read -t 15 -p "Enter или 15 сек до продолжения..." || true
-        echo ""
-    fi
+    echo -e "${YELLOW}======================================================"
+    echo -e "📢  ${GREEN}ДОСТУПЕН ПРОВЕРЯЕМЫЙ РЕЛИЗ VSM${NC} ${CYAN}${tag} (${ver})${NC}"
+    echo -e "${YELLOW}------------------------------------------------------"
+    echo -e "  Подпись release.json и SHA256 будут проверены перед установкой."
+    echo -e "  При ошибке код вернётся к прежней версии; локальные правки — в бэкап."
+    echo -e "${YELLOW}------------------------------------------------------"
+    echo -e "Нажмите ${GREEN}[7]${NC} в меню для проверенного обновления."
+    echo -e "======================================================${NC}"
+    # Пауза с таймаутом: при автозапуске бессрочное ожидание блокировало бы SSH.
+    read -t 15 -p "Enter или 15 сек до продолжения..." || true
+    echo ""
 }
 
 # --- ГЛАВНОЕ МЕНЮ ---
@@ -593,7 +589,7 @@ fi
     ui_item "4" "🧪" "Тестирование"      "Доступность из РФ, скорость, сканеры"
     ui_item "5" "🔧" "Настройка системы" "BBR, ICMP, UFW, время, SSL, WARP, IPv6"
     ui_item "6" "🧰" "Системные утилиты" "htop, ncdu, порты, очистка, диагностика"
-    ui_item "7" "🔄" "Обновить VSM"      "git pull, пересоздание ссылок, рестарт"
+    ui_item "7" "🔄" "Обновить VSM"      "проверяемый релиз: подпись, SHA256, откат"
     echo ""
     ui_item "X" "🚪" "Выход"
     echo ""
@@ -624,129 +620,63 @@ while true; do
         5) "$VSM_DIR/menus/setup.sh" ;;
         6) "$VSM_DIR/menus/utils.sh" ;;
         7)
-           echo -e "${YELLOW}>>> Принудительное обновление через Git...${NC}"
-           cd "$VSM_DIR" || exit
-           # Запоминаем, откуда пришли: без этого отката нет вовсе.
-           VSM_PREV=$(git rev-parse HEAD 2>/dev/null)
-           # Код возврата fetch проверяется, и с таймаутом. Без этого при
-           # недоступном GitHub сброс шёл на СТАРЫЙ origin/main, все проверки
-           # проходили, и меню рапортовало «Обновлено», не обновив ничего.
-           # Ровно тот класс дефекта, с которым борется весь этот блок.
-           VSM_FETCH_RC=0
-           if command -v timeout >/dev/null 2>&1; then
-               timeout 60 git fetch --quiet origin main >/dev/null 2>&1 || VSM_FETCH_RC=$?
-           else
-               git fetch --quiet origin main >/dev/null 2>&1 || VSM_FETCH_RC=$?
-           fi
-           if [ "$VSM_FETCH_RC" -ne 0 ]; then
-               echo -e "${RED}❌ Не удалось получить обновление: GitHub недоступен или не ответил за 60 секунд.${NC}"
-               echo -e "${YELLOW}   Ничего не изменено, меню осталось рабочим.${NC}"
-               read -p "Нажмите Enter..."
-               continue
-           fi
-           VSM_NEW=$(git rev-parse origin/main 2>/dev/null)
-           if [ -z "$VSM_NEW" ]; then
-               echo -e "${RED}❌ В origin/main нет версии — обновляться не на что.${NC}"
-               read -p "Нажмите Enter..."
-               continue
-           fi
-           if [ "$VSM_NEW" = "$VSM_PREV" ]; then
-               echo -e "${GREEN}✓ Уже последняя версия (${VSM_PREV:0:7}), обновлять нечего.${NC}"
-               read -p "Нажмите Enter..."
-               continue
-           fi
-           if git reset --hard "$VSM_NEW" > /dev/null; then
-               # Новый код проверяется на разбор ДО пересоздания ссылок и
-               # перезапуска.
-               #
-               # Меню открывается из ~/.bashrc при каждом входе по SSH, и этот
-               # пункт заканчивается `exec`. То есть один неудачный коммит в
-               # main оставил бы без рабочего меню каждого, кто обновится, —
-               # и чинить пришлось бы вслепую, потому что меню и есть
-               # инструмент починки.
-               #
-               # bash -n не ловит ошибки времени выполнения, но ловит ровно тот
-               # класс, который делает файл незапускаемым целиком.
-               #
-               # Обход именно поиском по каталогам, а не маской по корню.
-               # Маска "$VSM_DIR"/*.sh после переезда в lib/menus/stacks/tools
-               # находила бы только install.sh с uninstall.sh — то есть проверка
-               # молча признавала бы годной любую версию, включая заведомо
-               # сломанную, и откат не срабатывал бы никогда. Ровно тот отказ,
-               # с которым борется весь этот блок: успех отрапортован поверх
-               # нерабочей системы.
-               VSM_BROKEN=""
-               while IFS= read -r f; do
-                   [ -f "$f" ] || continue
-                   bash -n "$f" 2>/dev/null || VSM_BROKEN="${VSM_BROKEN} ${f#"$VSM_DIR"/}"
-               done < <(find "$VSM_DIR" -path "$VSM_DIR/.git" -prune -o \
-                             \( -name '*.sh' -o -name 'vsm' \) -type f -print 2>/dev/null)
-               # Отдельно — наличие общей библиотеки. Разбор синтаксиса ничего
-               # не скажет о версии, где файлы просто лежат не там: каждый из
-               # них по отдельности разбирается прекрасно, а меню при запуске
-               # умирает на первой же строке source. Здесь нужна проверка
-               # фактом, а не разбором.
-               if [ -z "$VSM_BROKEN" ] && [ ! -f "$VSM_DIR/lib/common.sh" ]; then
-                   VSM_BROKEN=" lib/common.sh не на месте — раскладка репозитория не та"
-               fi
-               # И третий факт: HEAD действительно стал тем коммитом, который
-               # мы только что получили. Без этой проверки «Обновлено!» могло
-               # стоять над каталогом, который reset не тронул (чужой HEAD,
-               # битый индекс, права), и откат тогда тоже не срабатывал.
-               if [ -z "$VSM_BROKEN" ] && [ "$(git rev-parse HEAD 2>/dev/null)" != "$VSM_NEW" ]; then
-                   VSM_BROKEN=" HEAD не совпал с $VSM_NEW — сброс не выполнился"
-               fi
-               if [ -n "$VSM_BROKEN" ]; then
-                   echo -e "${RED}❌ В новой версии не разбираются:${NC}${VSM_BROKEN}"
-                   echo -e "${YELLOW}>>> Откатываюсь на прежнюю версию, меню останется рабочим.${NC}"
-                   if [ -n "$VSM_PREV" ] && git reset --hard "$VSM_PREV" > /dev/null 2>&1; then
-                       echo -e "${GREEN}✅ Откат выполнен: $(git rev-parse --short HEAD)${NC}"
-                   else
-                       echo -e "${RED}❌ Откат не удался. Каталог: ${VSM_DIR}${NC}"
-                   fi
-                   read -p "Нажмите Enter..."
-                   continue
-               fi
-               # Права — по каталогам. lib/ намеренно пропущен: эти файлы
-               # сорсятся, и бит исполнения на них лишний.
-               chmod +x "$VSM_DIR/vsm" 2>/dev/null
-               for d in menus stacks tools checks; do
-                   [ -d "$VSM_DIR/$d" ] && chmod +x "$VSM_DIR/$d"/*.sh 2>/dev/null
-               done
-
-               # Ссылка ровно одна. Меню и установщики находят друг друга по
-               # своему расположению через VSM_ROOT из lib/common.sh, и в PATH
-               # им делать нечего. Прежний цикл уносил в /usr/local/bin все
-               # двадцать файлов корня, включая библиотеки и проверки
-               # разработчика.
-               ln -sf "$VSM_DIR/vsm" /usr/local/bin/vsm
-
-               # Уборка за прежними раскладками: и за файловой (menus/xui.sh и
-               # соседи лежали в корне), и за упразднёнными модулями Hysteria2
-               # с MTProxy, чьи ссылки переживали любое обновление.
-               for link in /usr/local/bin/*; do
-                   [ -L "$link" ] || continue
-                   [ "$link" = "/usr/local/bin/vsm" ] && continue
-                   case "$(readlink "$link")" in
-                       "$VSM_DIR"/*) rm -f "$link" ;;
-                   esac
-                   [ -e "$link" ] || rm -f "$link"
-               done
-			   # Код ботов лежит в этом же репозитории: без перезапуска службы
-			   # продолжили бы работать на старой версии.
-			   for unit in 3xui-telemt-bot telemt-bot 3xui-monitor; do
-			       [ -f "/etc/systemd/system/$unit.service" ] || continue
-			       echo -e "${YELLOW}>>> Перезапускаю $unit...${NC}"
-			       systemctl restart "$unit" 2>/dev/null
-			   done
-               echo -e "${GREEN}✅ Обновлено! Перезапуск...${NC}"
-               sleep 1
-               exec bash "$0"
-           else
-               echo -e "${RED}❌ Ошибка обновления.${NC}"
-               read -p "Нажмите Enter..."
-           fi
-           ;;
+            echo -e "${YELLOW}>>> Проверяемое обновление VSM...${NC}"
+            if ! declare -F vsm_selfupdate_apply >/dev/null 2>&1; then
+                [ -f "$VSM_DIR/lib/selfupdate.sh" ] && source "$VSM_DIR/lib/selfupdate.sh"
+            fi
+            if ! declare -F vsm_selfupdate_apply >/dev/null 2>&1; then
+                echo -e "${RED}❌ Не найден модуль проверяемого обновления lib/selfupdate.sh.${NC}"
+                read -p "Нажмите Enter..."
+                continue
+            fi
+            VSM_PREV="$(git -C "$VSM_DIR" rev-parse HEAD 2>/dev/null || true)"
+            VSM_SU_ARGS=()
+            VSM_DIRTY="$(git -C "$VSM_DIR" status --porcelain --untracked-files=normal 2>/dev/null || true)"
+            if [ -n "$VSM_DIRTY" ]; then
+                echo -e "${YELLOW}⚠ В репозитории есть локальные изменения или неотслеживаемые файлы:${NC}"
+                printf '%s\n' "$VSM_DIRTY" | sed -n '1,20p'
+                VSM_DIRTY_N="$(printf '%s\n' "$VSM_DIRTY" | wc -l | tr -d ' ')"
+                [ "${VSM_DIRTY_N:-0}" -gt 20 ] && echo "  … и ещё $((VSM_DIRTY_N - 20))"
+                echo -e "${YELLOW}  Они будут сохранены в /var/backups/vsm/selfupdate и возвращены при откате.${NC}"
+                read -r -p "Продолжить проверяемое обновление? [y/N]: " VSM_SU_ANSWER
+                case "$VSM_SU_ANSWER" in
+                    y|Y|yes|YES|д|Д|да|ДА) VSM_SU_ARGS+=(--allow-dirty) ;;
+                    *) echo "Отменено. Ничего не изменено."; read -p "Нажмите Enter..."; continue ;;
+                esac
+            fi
+            if vsm_selfupdate_apply "${VSM_SU_ARGS[@]}"; then
+                VSM_AFTER="$(git -C "$VSM_DIR" rev-parse HEAD 2>/dev/null || true)"
+                if [ -n "$VSM_PREV" ] && [ "$VSM_PREV" != "$VSM_AFTER" ]; then
+                    # Ссылка ровно одна; остальные ссылки в /usr/local/bin
+                    # убираем только если они прежние (в наш каталог) или битые.
+                    ln -sf "$VSM_DIR/vsm" /usr/local/bin/vsm 2>/dev/null || true
+                    for link in /usr/local/bin/*; do
+                        [ -L "$link" ] || continue
+                        [ "$link" = "/usr/local/bin/vsm" ] && continue
+                        case "$(readlink "$link" 2>/dev/null)" in
+                            "$VSM_DIR"/*) rm -f "$link" ;;
+                        esac
+                        [ -e "$link" ] || rm -f "$link"
+                    done
+                    # Код ботов лежит в этом же репозитории: без перезапуска службы
+                    # продолжили бы работать на старой версии.
+                    for unit in 3xui-telemt-bot telemt-bot 3xui-monitor; do
+                        [ -f "/etc/systemd/system/$unit.service" ] || continue
+                        echo -e "${YELLOW}>>> Перезапускаю $unit...${NC}"
+                        systemctl restart "$unit" 2>/dev/null || true
+                    done
+                    echo -e "${GREEN}✅ Обновлено до проверенного релиза! Перезапуск...${NC}"
+                    sleep 1
+                    exec bash "$0"
+                else
+                    echo -e "${GREEN}✓ Уже установлен последний проверенный релиз — обновлять нечего.${NC}"
+                    read -p "Нажмите Enter..."
+                fi
+            else
+                echo -e "${RED}❌ Обновление не применено. Подробности выше; при ошибке после сброса выполнен откат.${NC}"
+                read -p "Нажмите Enter..."
+            fi
+            ;;
         [Xx])                                   
             echo -e "${GREEN}Выход в оболочку.${NC}"
             break
