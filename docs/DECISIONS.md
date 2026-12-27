@@ -2020,3 +2020,111 @@ MTProxyL-Panel (решение 23.09.2026 в силе), но читает гот
 в git пока локальные: origin/main отстаёт на несколько коммитов, поэтому
 пункт 7 «Обновить VSM» может сбросить локальные правки до push. Пароль панели
 в этом документе и в VSM не записан.
+
+## 3x-ui 3.13.0 и Xray 26.12.22 на HostUp, 27.12.2026
+
+**27.12.2026 на боевом HostUp поставлены 3x-ui 3.13.0 и Xray 26.12.22** —
+официальным `update.sh` с `XUI_UPDATE_TAG=v3.13.0`. Решение владельца после
+разбора статьи о 26.12.22 и release notes 3.13.0: главный мотив —
+безопасность (в Xray 26.11.9 XHTTP-сервер можно было уронить повторными GET
+на одну сессию, XTLS/Xray-core#7578, исправлено PR #7579 в 26.12.22), а
+также исправления надёжности панели (проверка конфига до остановки ядра,
+rollback при неудачном старте, устранён deadlock перезапуска v3.12.0).
+Обновление согласовано планом и ответом «приступай»; во время замены
+Xray-входящие были недоступны несколько секунд, telemt/MTProxyL не
+затрагивались.
+
+### Копия до обновления
+
+`/var/backups/vsm/xui-3.12.0-20261227-112240` (199M, root 0700): согласованная
+копия SQLite `/var/backups/vsm/xui-3.12.0-20261227-112240/x-ui.db` (`.backup`
+из работающей WAL-БД; `PRAGMA integrity_check` — `ok`, 6 входящих, 155
+настроек), `etc-x-ui/`, `usr-local-x-ui.tar.gz` (84M), отдельные
+`x-ui.3.12.0`, `xray-linux-amd64.26.11.9`, `usr-bin-x-ui`, `x-ui.service`,
+`x-ui.service.d/`, `nginx-etc.tar.gz`, `fail2ban-etc.tar.gz`, `ports.txt`,
+`versions.txt`, `SHA256SUMS`. Все 12 файлов манифеста сверены, архивы
+читаются. До обновления было: 3x-ui 3.12.0, Xray 26.11.9; конфиг
+`/usr/local/x-ui/bin/config.json` проверен официальным Xray 26.12.22
+(`run -test` — `Configuration OK`, только предупреждения об устаревании
+WS/gRPC/Trojan/finalRules/blackhole; архив 26.12.22 сверен по SHA-256
+`70d9c5ea…d7d34e`).
+
+### Обновление и что изменилось
+
+- `update.sh` v3.13.0 (sha256 `1d03a548…3cf0fbde`) отработал с кодом 0:
+  `x-ui -v` = 3.13.0, `/usr/local/x-ui/bin/xray-linux-amd64 version` = Xray
+  26.12.22 (`cb0b20e`, go1.27.5), `x-ui.service` active, `NRestarts=0`
+  (запуск 11:23:29 CET), `MainPID=1244599`, ядро — дочерний процесс
+  `xray-linux-amd64 -c bin/config.json`. Порт панели 36960 и `webBasePath`
+  сохранены.
+- БД после миграции: `integrity_check` — `ok`, 6 входящих, 155 настроек.
+  Конфиг: 6 боевых входящих + API; верхнеуровневые ключи `api, inbounds,
+  log, metrics, outbounds, policy, routing, stats`; блока `dns` нет;
+  исходящие — только `direct` (freedom, `finalRules` с двумя правилами) и
+  `blocked` (blackhole); нет `vnext`/`servers`/`mux`. `xray run -test` —
+  `Configuration OK`. В журнале только известные предупреждения (WS, gRPC,
+  Trojan без Flow, REALITY non-443, `finalRules`, `blackhole`, OCSP).
+- Службы после обновления: `x-ui`, `nginx`, `telemt`, `mtproxyl-zapret2`,
+  `3xui-telemt-bot` — active; `telemt-panel` — inactive (остановлена ранее).
+  Слушают: x-ui на 127.0.0.1:36960, Xray — 8443/tcp, 19665/tcp, 34130/tcp,
+  UDS `/dev/shm/uds2023.sock` (XHTTP), Hysteria2 UDP 443; AWG UDP 27870
+  слушает процесс x-ui. `nginx -t` — успешно (старое предупреждение о
+  `listen ... http2` в `telemt-mask.conf`).
+- Панель: прямой HTTPS на 127.0.0.1:36960 — 200 и HTML; через nginx на 443
+  по `webBasePath` — 200; сайт-заглушка — 200.
+
+### Проверка реальными подключениями (27.12.2026)
+
+Официальный клиент Xray 26.12.22 на самом VPS поднимал локальный SOCKS и
+ходил через публичный nginx-фронт (127.0.0.1:443 с нужным SNI/путём) во
+внешний HTTPS; временные конфиги и логи удалены, секреты в вывод не
+попали:
+
+- **VLESS + REALITY + Vision** (вход 8443 через nginx stream/proxy_protocol,
+  `serverNames = adkrw.egevad.se`) — `https://api.ipify.org` через SOCKS
+  успешно.
+- **VLESS XHTTP** (`inbound-...uds2023.sock`, TLS терминирует nginx, публичный
+  путь `/…`): HTTPS-запросы к `api.ipify.org` и `www.google.com/generate_204`
+  успешно.
+- **VLESS WebSocket** (19665 через nginx, TLS) — успешно.
+- **Trojan gRPC** (34130 через nginx, TLS) — успешно.
+
+Hysteria2 (UDP 443) и AmneziaWG (UDP 27870) слушают и не были затронуты, но
+клиентскими приложениями после обновления не проверялись; связка
+REALITY/mihomo 1.19.31 с 26.12.22 тоже отдельно не проверялась.
+
+### Что учли из изменений 26.12.22 (наша конфигурация)
+
+- `dns`-ошибка (#7739: пустой top-level `dns` ломает IP-правила) нас не
+  касается — блока `dns` нет. Официальный PR #7752 на момент разбора ещё
+  не входил в релиз.
+- Закрытия API (удалён `blackhole.Config`, `tcp.Config` → `raw.Config`) не
+  сломали панель, потому что 3x-ui и ядро обновлены вместе.
+- `finalRules` и `blackhole` пока работают с предупреждениями; переименование
+  в `firewall` сознательно не делали — старый `finalRules` не действует на
+  26.11.9 после отката, а `firewall` не читается старым ядром.
+- Для старых клиентов: JSON-подписки Trojan/Shadowsocks в 3.13.0 стали
+  плоскими (нужен Xray ≥25.10.15), а Trojan/Shadowsocks с включённым старым
+  Mux с сервером 26.12.22 не соединятся — при жалобах проверить версию
+  клиента и выключить Mux. Наши REALITY+Vision, WS и Trojan проверены
+  клиентом 26.12.22.
+- XHTTP-улучшения маскировки (Chromium HTTP/2) — в основном на стороне
+  клиента; на сервере важен фикс DoS. Hysteria2 `brutalUp/Down` теперь
+  действуют, если заданы у клиента — при необычных лимитах проверить.
+
+### VSM
+
+- `lib/xray_pin.sh`: `XRAY_PIN_VERSION` по умолчанию поднят с 26.7.28 до
+  **26.12.22**, добавлены SHA-256 архивов 26.12.22 для `64` и `arm64-v8a`
+  (64: `70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e`,
+  arm64: `8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6`),
+  записи 26.7.28 оставлены для отката. `stacks/telemt.sh`: значение по
+  умолчанию и комментарий синхронизированы. `tests/test_xray_pin.py`:
+  добавлены проверки значения по умолчанию и подмены архива 26.12.22.
+  Свежие full-установки VSM теперь закрепляют 26.12.22; при 503 с mihomo
+  откат — `XRAY_PIN_VERSION=26.7.28 xray_pin_apply` (ядро из таблицы).
+- Риск отката 3x-ui: миграция БД односторонняя, поэтому возвращать нужно
+  **и** `/etc/x-ui/x-ui.db`, **и** `/usr/local/x-ui` из копии выше (и при
+  необходимости nginx/fail2ban/systemd из неё же); штатный `update.sh` своих
+  бэкапов не делает. После отката ядро будет 26.11.9 — уязвимость XHTTP
+  вернётся, поэтому откат только при реальной поломке.
