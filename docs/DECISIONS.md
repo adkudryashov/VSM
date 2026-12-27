@@ -2128,3 +2128,25 @@ REALITY/mihomo 1.19.31 с 26.12.22 тоже отдельно не проверя
   необходимости nginx/fail2ban/systemd из неё же); штатный `update.sh` своих
   бэкапов не делает. После отката ядро будет 26.11.9 — уязвимость XHTTP
   вернётся, поэтому откат только при реальной поломке.
+
+### Маршрутизация Mihomo в подписке 3x-ui (27.12.2026)
+
+- После обновления 3x-ui 3.13.0 проверены бэкап до обновления и текущая БД:
+  `subIncyEnableRouting=true` / `subIncyRoutingRules` (RoscomVPN) и
+  `subEnableRouting=true` / `subRoutingRules` на месте; Mihomo-поля
+  `subClashEnableRouting=false` и пустой `subClashRules` были такими ещё
+  до обновления. Incy-маршрут в выдаче подтверждён (строка
+  `incy://routing/onadd/...` в base64-подписке).
+- Для Mihomo включена маршрутизация в подписке: адаптированы
+  `rule-providers` (47) + `rules` (45) из CatFeth q-direct-3x — без
+  `proxy-groups`/узлов/DNS/TUN, все `⚫ VPN` заменены на существующую группу
+  `PROXY` 3x-ui, удалено правило `DST-PORT,53,DNS-OUT`; финал `MATCH,DIRECT`.
+  Так RU-домены/IP/ASN идут напрямую, заблокированные и сервисы — через VPS.
+- Бэкап БД: `/var/backups/vsm/xui-routing-qdirect-20261227-114925/x-ui.db`.
+- Сервер подписок читает настройки при старте; после правки БД сделана
+  переинициализация панели и подписок без перезапуска Xray: `kill -HUP <pid x-ui>`
+  (PID Xray не изменился). `mihomo v1.19.36 -t` — успешно; 45 правил и
+  47 rule-providers в публичной выдаче.
+- Рабочий публичный адрес Clash/Mihomo-подписки — через nginx на 443:
+  `https://adk.egevad.se/<subClashPath><subId>`; порт `51258` наружу не
+  слушается (панельный сервер подписок слушает только `127.0.0.1`).
