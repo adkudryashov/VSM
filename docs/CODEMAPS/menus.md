@@ -10,7 +10,7 @@
 0 → show_access_info     4 → menus/tests.sh
 1 → menus/xui.sh          5 → menus/setup.sh
 2 → menus/telemt.sh       6 → menus/utils.sh
-3 → menus/bots.sh         7 → git pull + ln -sf + exec (обновление)
+3 → menus/bots.sh         7 → проверяемый релиз (selfupdate): подпись, SHA256, откат, ссылка vsm
                           X → выход в оболочку
 ```
 
@@ -111,7 +111,7 @@
 2 both       telemt-bot + 3xui-monitor │ взаимоисключающие,
 3 telemt     telemt-bot          │ stop_unit снимает лишние
 4 3xui       3xui-monitor        ─┘
-5 run_update       git reset --hard + pip + restart
+5 run_update       проверяемый релиз VSM → pip + restart ботов
 6 manage_watchdog  сторож: тревоги и доступность из РФ
 7 show_settings
 8 управление службами

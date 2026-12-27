@@ -42,6 +42,11 @@ jobs:
           python -m pip install --quiet --upgrade pip
           python -m pip install --quiet -r bots/requirements.txt -r bots/requirements-dev.txt
 
+      - name: Проверка секретов
+        # Тот же сканер, что стоит в git-хуке. Заглушки допускаются только
+        # через .leak-guard-allowlist с указанной причиной.
+        run: python3 tools/leak-guard.py
+
       - name: Тесты
         run: python -m pytest tests/ -q
 
@@ -59,7 +64,8 @@ jobs:
         # только страховка. Проверяем то, что должно быть исполняемым.
         run: |
           rc=0
-          for f in vsm install.sh uninstall.sh $(git ls-files 'menus/*.sh' 'stacks/*.sh' 'tools/*.sh' 'checks/*.sh'); do
+          for f in vsm install.sh uninstall.sh .githooks/pre-commit tools/leak-guard.py \
+                   $(git ls-files 'menus/*.sh' 'stacks/*.sh' 'tools/*.sh' 'checks/*.sh'); do
             [ -x "$f" ] || { echo "не исполняемый: $f"; rc=1; }
           done
           # Библиотеки, наоборот, исполняемыми быть не должны: их сорсят.

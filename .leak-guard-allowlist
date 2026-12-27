@@ -1,0 +1,5 @@
+# Осознанные исключения для tools/leak-guard.py.
+# Формат: <glob пути>\t<правило>\t<причина>
+# Правила: private-key, github-token, aws-access-key, telegram-bot-token,
+# slack-token, google-api-key, secret-assignment, env-file (или *).
+# Пустых причин и исключений «на всякий случай» быть не должно.

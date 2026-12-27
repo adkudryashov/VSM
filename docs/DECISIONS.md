@@ -2150,3 +2150,35 @@ REALITY/mihomo 1.19.31 с 26.12.22 тоже отдельно не проверя
 - Рабочий публичный адрес Clash/Mihomo-подписки — через nginx на 443:
   `https://adk.egevad.se/<subClashPath><subId>`; порт `51258` наружу не
   слушается (панельный сервер подписок слушает только `127.0.0.1`).
+
+### Проверяемые релизы и самообновление VSM (27.12.2026)
+
+- Источник истины для обновления VSM — подписанный GitHub Release, а не
+  ветка `origin/main`: `release.json` содержит тег, версию, коммит и SHA256
+  git-bundle/архива/установщика; Ed25519-подпись проверяется закреплённым
+  публичным ключом (`VSM_RELEASE_ALLOWED_SIGNERS` / `VSM_ALLOWED_SIGNER`,
+  fingerprint `SHA256:U/lORq5pq3DcU23NsXYZzWhiaS+XRVyQCC23BoUa/UU`).
+  Приватный ключ хранится вне репозитория; `tools/make-release.sh`
+  отказывается собирать релиз, если ключ не совпадает с закреплённым.
+- `lib/selfupdate.sh`: `vsm_selfupdate_check` проверяет только манифест и
+  подпись; `vsm_selfupdate_apply` скачивает bundle из проверенного релиза,
+  сверяет SHA256 и коммит, отказывается работать с грязным деревом без
+  `--allow-dirty`, сохраняет изменения/неотслеживаемые файлы в
+  `/var/backups/vsm/selfupdate/<время>-<pid>/`, после `reset --hard`
+  проверяет HEAD, чистоту, файлы и `bash -n`; при сбое возвращает прежний
+  код и правки. Результат пишется в `/etc/vsm/release.json`.
+- `install.sh` ставит только проверяемый релиз: `release.json` + `.sig`,
+  SHA256 bundle, сверка коммита, чистое дерево; при существующем грязном
+  репозитории останавливается без перезаписи. Меню (пункт 7) и обновление
+  ботов (3 → 5) используют один и тот же selfupdate.
+- `lib/oplock.sh` и `tools/vsm-ops.sh`: операции (backup, restore,
+  selfupdate, обновление telemt) берут реентерабельный `flock` и ведут
+  журнал `/var/lib/vsm/ops/current.json`; незавершённая операция блокирует
+  следующую до `vsm-ops.sh resolve`. `lib/oplock.sh` не исполняемый (его
+  сорсят).
+- `tools/leak-guard.py` + `.githooks/pre-commit` + `.leak-guard-allowlist`:
+  перед коммитом ищутся приватные ключи, токены и присваивания паролей;
+  заглушки допускаются только с причиной. CI запускает leak-guard вместе с
+  pytest, ShellCheck и UI-проверкой.
+- Документы: `docs/RELEASES.md` (состав релиза, проверка, выпуск, ротация
+  ключа), обновлены README, SECURITY и CODEMAPS меню.

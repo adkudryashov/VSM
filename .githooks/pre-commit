@@ -1,0 +1,13 @@
+#!/bin/bash
+# Включается один раз: git config core.hooksPath .githooks
+# Не даёт закоммитить приватные ключи, токены ботов/панелей и .env с секретами.
+set -u
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/tools/leak-guard.py" ]; then
+    if ! python3 "$ROOT/tools/leak-guard.py" --staged; then
+        echo "Коммит остановлен проверкой секретов (leak-guard)." >&2
+        echo "Осознанные заглушки в тестах/документации внесите в .leak-guard-allowlist с причиной." >&2
+        exit 1
+    fi
+fi
+exit 0
